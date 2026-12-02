@@ -34,7 +34,9 @@ public object Fee {
     public const val ALG_A256KW: Long = -5L
     public const val ALG_ECDH_ES_A256KW: Long = -31L
     public const val TYP_FEE: String = "application/vnd.filecoin-encryption+cose"
-    public const val DEFAULT_CHUNK_SIZE: Int = 262144
+    // 260,080: 4 STREAM chunks per foc fr32 block (stride 260,096 * 4 = 1,040,384),
+    // matching the haven-cli producer default.
+    public const val DEFAULT_CHUNK_SIZE: Int = 260080
     public const val MIN_CHUNK_SIZE: Int = 4096
     public const val MAX_CHUNK_SIZE: Int = 16777216
 
