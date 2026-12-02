@@ -1,0 +1,81 @@
+public final class dev/ic/kotlin/crypto/fee/A256KwRecipient {
+	public fun <init> ([B[B)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getKid ()[B
+	public final fun getWrappedCek ()[B
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/ic/kotlin/crypto/fee/BytesFeeRangeSource : dev/ic/kotlin/crypto/fee/FeeRangeSource {
+	public fun <init> ([B)V
+	public fun readAt (II)[B
+	public fun size ()I
+}
+
+public final class dev/ic/kotlin/crypto/fee/EcdhRecipient {
+	public fun <init> ([B[B[B[B)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getEphemeralPublicKey ()[B
+	public final fun getKid ()[B
+	public final fun getProtectedBytes ()[B
+	public final fun getWrappedCek ()[B
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class dev/ic/kotlin/crypto/fee/Fee {
+	public static final field ALG_A256GCM J
+	public static final field ALG_A256KW J
+	public static final field ALG_ECDH_ES_A256KW J
+	public static final field ALG_STREAM J
+	public static final field DEFAULT_CHUNK_SIZE I
+	public static final field INSTANCE Ldev/ic/kotlin/crypto/fee/Fee;
+	public static final field MAX_CHUNK_SIZE I
+	public static final field MIN_CHUNK_SIZE I
+	public static final field TYP_FEE Ljava/lang/String;
+	public final fun decryptBlobWithCek ([B[B)[B
+	public final fun decryptBlobWithX25519 ([B[B[B)[B
+	public static synthetic fun decryptBlobWithX25519$default (Ldev/ic/kotlin/crypto/fee/Fee;[B[B[BILjava/lang/Object;)[B
+	public final fun decryptBytesWithKek ([B[B[B)[B
+	public static synthetic fun decryptBytesWithKek$default (Ldev/ic/kotlin/crypto/fee/Fee;[B[B[BILjava/lang/Object;)[B
+	public final fun decryptRangeWithCek (Ldev/ic/kotlin/crypto/fee/FeeRangeSource;II[B)[B
+	public final fun decryptRangeWithKek (Ldev/ic/kotlin/crypto/fee/FeeRangeSource;II[B[B)[B
+	public static synthetic fun decryptRangeWithKek$default (Ldev/ic/kotlin/crypto/fee/Fee;Ldev/ic/kotlin/crypto/fee/FeeRangeSource;II[B[BILjava/lang/Object;)[B
+	public final fun isFeeBlob ([B)Z
+	public final fun parseEnvelope ([B)Ldev/ic/kotlin/crypto/fee/FeeEnvelope;
+}
+
+public final class dev/ic/kotlin/crypto/fee/FeeEnvelope {
+	public fun <init> (II[BLjava/lang/Integer;[BLjava/util/List;JJLdev/ic/kotlin/cbor/CborValue;Ljava/util/Map;Ljava/util/List;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAad ()[B
+	public final fun getAlg ()J
+	public final fun getAppMetadata ()Ljava/util/Map;
+	public final fun getBaseNonce ()[B
+	public final fun getChunkSize ()I
+	public final fun getContentType ()Ldev/ic/kotlin/cbor/CborValue;
+	public final fun getEcdhRecipients ()Ljava/util/List;
+	public final fun getEnvelopeLength ()I
+	public final fun getPlaintextLength ()Ljava/lang/Integer;
+	public final fun getRecipients ()Ljava/util/List;
+	public final fun getTag ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+	public final fun unwrapCek ([B[B)[B
+	public static synthetic fun unwrapCek$default (Ldev/ic/kotlin/crypto/fee/FeeEnvelope;[B[BILjava/lang/Object;)[B
+	public final fun unwrapCekX25519 ([B[B)[B
+	public static synthetic fun unwrapCekX25519$default (Ldev/ic/kotlin/crypto/fee/FeeEnvelope;[B[BILjava/lang/Object;)[B
+}
+
+public abstract interface class dev/ic/kotlin/crypto/fee/FeeRangeSource {
+	public abstract fun readAt (II)[B
+	public abstract fun size ()I
+}
+
+public final class dev/ic/kotlin/crypto/fee/FileFeeRangeSource : dev/ic/kotlin/crypto/fee/FeeRangeSource {
+	public fun <init> (Ljava/io/File;)V
+	public fun readAt (II)[B
+	public fun size ()I
+}
+

@@ -18,6 +18,7 @@ include(
     ":ic-candid",
     ":ic-crypto-bls12381",
     ":ic-crypto-vetkd",
+    ":ic-crypto-fee",
     ":ic-crypto-certification",
     ":ic-agent",
     ":ic-android-adapters",

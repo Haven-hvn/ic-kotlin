@@ -37,6 +37,22 @@ val ciphertext = IbeCiphertext.deserialize(encryptedBytes)
 val plaintext = ciphertext.decrypt(vetKey)
 ```
 
+## FEE (FRC-0120) decrypt example
+
+`ic-crypto-fee` aligns with haven-cli's `fee.py`. Unwrap the gate's
+`encryptedAesKey` to a 32-byte KEK with vetKD (above), then decrypt the
+FEE blob. Works for Scheme 2 (STREAM) and Scheme 1, A256KW and
+X25519 ECDH-ES recipients, plus O(chunk_size) byte-range decryption.
+
+```kotlin
+// kek: 32-byte VetKD-unwrapped KEK; blob: COSE envelope || ciphertext
+val plaintext = Fee.decryptBytesWithKek(blob, kek)
+
+// Peek without decrypting, or read a byte range (seekable, Scheme 2):
+val env = Fee.parseEnvelope(blob)
+val slice = Fee.decryptRangeWithKek(BytesFeeRangeSource(blob), 100, 5000, kek)
+```
+
 ## Installation
 
 Add one line to `app/build.gradle.kts`:
@@ -51,6 +67,7 @@ Or use the BOM for per-module control:
 implementation(platform("io.github.haven-hvn:ic-kotlin-bom:0.1.0"))
 implementation("io.github.haven-hvn:ic-agent")
 implementation("io.github.haven-hvn:ic-crypto-vetkd")
+implementation("io.github.haven-hvn:ic-crypto-fee")
 ```
 
 ## Modules
@@ -62,6 +79,7 @@ implementation("io.github.haven-hvn:ic-crypto-vetkd")
 | `ic-cbor` | Minimal canonical CBOR codec |
 | `ic-crypto-bls12381` | BLS12-381 field tower, curves, pairing, hash-to-G1 |
 | `ic-crypto-vetkd` | vetKD decrypt: TransportSecretKey, EncryptedVetKey, IBE |
+| `ic-crypto-fee` | FEE (FRC-0120) aligned decryption: Scheme 1/2, A256KW + X25519 |
 | `ic-crypto-certification` | Certificate parsing + BLS threshold sig verification |
 | `ic-android-adapters` | SecureRandom, dispatcher wrappers |
 | `ic-kotlin` | Umbrella — one dependency gets everything |
