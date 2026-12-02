@@ -58,13 +58,13 @@ val slice = Fee.decryptRangeWithKek(BytesFeeRangeSource(blob), 100, 5000, kek)
 Add one line to `app/build.gradle.kts`:
 
 ```kotlin
-implementation("io.github.haven-hvn:ic-kotlin:0.1.0")
+implementation("io.github.haven-hvn:ic-kotlin:0.2.0")
 ```
 
 Or use the BOM for per-module control:
 
 ```kotlin
-implementation(platform("io.github.haven-hvn:ic-kotlin-bom:0.1.0"))
+implementation(platform("io.github.haven-hvn:ic-kotlin-bom:0.2.0"))
 implementation("io.github.haven-hvn:ic-agent")
 implementation("io.github.haven-hvn:ic-crypto-vetkd")
 implementation("io.github.haven-hvn:ic-crypto-fee")
