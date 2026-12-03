@@ -26,7 +26,7 @@ import javax.crypto.AEADBadTagException
  * IBE decryption of the gate's `encryptedAesKey`), then passed to
  * [Fee.decryptBytesWithKek] / [Fee.decryptRangeWithKek]. This module never
  * talks to canisters, never caches VetKeys, and never touches gate metadata
- * (modes 1/3/4); those stay in haven-cli and in the app's Raven/AOL layer.
+ * (modes 1/3/4); those stay in the caller and its application layer.
  */
 public object Fee {
     public const val ALG_A256GCM: Long = 3L
@@ -34,8 +34,7 @@ public object Fee {
     public const val ALG_A256KW: Long = -5L
     public const val ALG_ECDH_ES_A256KW: Long = -31L
     public const val TYP_FEE: String = "application/vnd.filecoin-encryption+cose"
-    // 260,080: 4 STREAM chunks per foc fr32 block (stride 260,096 * 4 = 1,040,384),
-    // matching the haven-cli producer default.
+    // 260,080: 4 STREAM chunks per foc fr32 block (stride 260,096 * 4 = 1,040,384).
     public const val DEFAULT_CHUNK_SIZE: Int = 260080
     public const val MIN_CHUNK_SIZE: Int = 4096
     public const val MAX_CHUNK_SIZE: Int = 16777216

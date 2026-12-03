@@ -2,16 +2,32 @@
 
 [![ic-crypto-fee](https://img.shields.io/maven-central/v/io.github.haven-hvn/ic-crypto-fee)](https://central.sonatype.com/artifact/io.github.haven-hvn/ic-crypto-fee)
 
-FEE (Filecoin Encryption Envelope, FRC-0120) decryption for the JVM and
-Android. An independent Kotlin implementation of
-[FRC-0120](https://github.com/filecoin-project/FIPs/blob/master/FRCs/frc-0120.md).
-Wire format: `blob = COSE envelope (CBOR, tag 96 COSE_Encrypt or tag 16
-COSE_Encrypt0) || detached ciphertext`.
+`ic-crypto-fee` lets an Android app open files that were encrypted with
+[FRC-0120](https://github.com/filecoin-project/FIPs/blob/master/FRCs/frc-0120.md)
+(FEE, Filecoin Encryption Envelope) — on-device, with no canister round-trip.
 
-Supports Scheme 2 (chunked AES-256-GCM STREAM, 7-byte base nonce) and
-Scheme 1 (single-shot AES-256-GCM, 12-byte IV), plus COSE recipients
-A256KW (alg `-5`) and ECDH-ES + A256KW over X25519 (alg `-31`).
-Envelopes are validated with strict RFC 8949 / FRC-0120 CBOR rules.
+## What it's for
+
+A file encrypted with FRC-0120 is a FEE blob: a COSE envelope followed by
+the ciphertext. The 32-byte key that wraps the file's content key never
+travels in the clear — it comes from the gate as `encryptedAesKey` and is
+unwrapped with vetKD (`ic-crypto-vetkd`). This module is the last step in
+that chain: given the unwrapped KEK, it decrypts the blob, or just the byte
+range the UI needs right now.
+
+```
+encryptedAesKey ──vetKD (ic-crypto-vetkd)──▶ 32-byte KEK
+KEK + FEE blob ──ic-crypto-fee─────────────▶ plaintext (or a byte range)
+```
+
+Two things it's built for:
+
+- **Opening a whole file** — decrypt a blob to bytes with one call.
+- **Reading a slice of a large file** — Scheme 2 (STREAM) chunks are
+  independently authenticated, so `decryptRangeWithKek` decrypts only the
+  chunks overlapping the requested `[offset, offset + length)` range
+  (O(chunk_size) work, not O(file size)). That makes previews and
+  incremental reads cheap without re-decrypting the whole blob.
 
 ## Quick start
 
@@ -25,10 +41,10 @@ println(env.alg)            // 3 (Scheme 1) or -65793 (Scheme 2 STREAM)
 println(env.chunkSize)      // default 260080 for Scheme 2
 println(env.plaintextLength)
 
-// Read a byte range without decrypting everything (O(chunk_size) for Scheme 2)
+// Read a byte range without decrypting everything
 val slice = Fee.decryptRangeWithKek(BytesFeeRangeSource(blob), 100, 5000, kek)
 
-// Or decrypt from a file, reading only the chunks the range touches
+// Or read from a file, touching only the chunks the range needs
 val slice = Fee.decryptRangeWithKek(FileFeeRangeSource(file), 100, 5000, kek)
 ```
 
@@ -49,6 +65,27 @@ implementation("io.github.haven-hvn:ic-crypto-fee")
 
 Depends on `ic-cbor` (pulled in transitively).
 
+## What it supports
+
+- **Scheme 2** (`-65793`, chunked AES-256-GCM STREAM, 7-byte base nonce):
+  full decryption and O(chunk_size) seekable range decryption.
+- **Scheme 1** (`3`, single-shot AES-256-GCM, 12-byte IV): full decryption
+  and range reads (the whole body is verified before a slice is returned —
+  Scheme 1 is not seekable).
+- **Recipients**: A256KW (alg `-5`) and ECDH-ES + A256KW over X25519
+  (alg `-31`); mixed-recipient envelopes parse, unknown recipient
+  algorithms are skipped.
+- **Strict envelope validation**: RFC 8949 / FRC-0120 CBOR rules — tag 96
+  (`COSE_Encrypt`) or tag 16 (`COSE_Encrypt0`), detached payload only,
+  content parameters in the protected header, no partial IVs, bounded
+  envelope (1 MiB) and recipient count (16), `chunk_size` bounds
+  (4096…16777216).
+
+Wire format: `blob = COSE envelope (CBOR) || detached ciphertext`. The
+blob is verified chunk-by-chunk (Scheme 2) or as a whole (Scheme 1);
+authentication failure is an `IllegalStateException`, malformed input is
+an `IllegalArgumentException`.
+
 ## API
 
 | Entry point | What it does |
@@ -63,9 +100,7 @@ Depends on `ic-cbor` (pulled in transitively).
 
 `FeeRangeSource` abstracts random access for range decryption:
 `BytesFeeRangeSource(ByteArray)` for in-memory blobs, `FileFeeRangeSource(File)`
-for on-disk blobs. For Scheme 2, only the chunks overlapping the requested
-range are read and decrypted; for Scheme 1, the whole body is verified before
-the slice is returned.
+for on-disk blobs.
 
 `FeeEnvelope` exposes the parsed fields (`envelopeLength`, `chunkSize`,
 `baseNonce`, `plaintextLength`, `aad`, `recipients`, `ecdhRecipients`,
@@ -76,18 +111,12 @@ Constants: `Fee.ALG_A256GCM` (`3`), `Fee.ALG_STREAM` (`-65793`),
 `Fee.DEFAULT_CHUNK_SIZE` (`260080`), `Fee.MIN_CHUNK_SIZE` (`4096`),
 `Fee.MAX_CHUNK_SIZE` (`16777216`).
 
-## Scope
+## What it deliberately does not do
 
-Key management stays with the caller: obtain the KEK that wraps each file's
-per-file CEK (for example by decrypting the gate's `encryptedAesKey` with the
-`ic-crypto-vetkd` IBE path), then pass it in. This module never talks to
-canisters, never caches VetKeys, and never touches gate metadata.
-
-## Requirements
-
-- **minSdk**: 24 (Android 7.0+)
-- **Kotlin**: 2.4+
-- **Java**: 8 bytecode (runs on JDK 21+ for development)
+Key management stays with the caller. This module never talks to canisters,
+never caches VetKeys, and never touches gate metadata — obtaining the KEK
+(e.g. by decrypting the gate's `encryptedAesKey` with `ic-crypto-vetkd` IBE)
+is the caller's job before calling in here.
 
 ## Tests
 
@@ -98,6 +127,12 @@ canisters, never caches VetKeys, and never touches gate metadata.
 Test vectors under `src/test/resources/fee-vectors/` cover multi-chunk,
 empty-file, exact-multiple, multi-recipient, and kidless-recipient blobs
 produced by the Go and TypeScript FEE implementations.
+
+## Requirements
+
+- **minSdk**: 24 (Android 7.0+)
+- **Kotlin**: 2.4+
+- **Java**: 8 bytecode (runs on JDK 21+ for development)
 
 ## License
 
