@@ -6,11 +6,11 @@ import java.io.RandomAccessFile
 import javax.crypto.AEADBadTagException
 
 /**
- * Filecoin Encryption Envelope (FEE, FRC-0120) aligned decryption.
+ * Filecoin Encryption Envelope (FEE, FRC-0120) decryption.
  *
- * Aligns the Android/JVM decryption path with haven-cli's `fee.py`, Haven's
- * only ciphertext format. Wire format: `blob = COSE envelope (CBOR, tag 96
- * COSE_Encrypt or tag 16 COSE_Encrypt0) || detached ciphertext`.
+ * An independent Android/JVM implementation of FRC-0120. Wire format:
+ * `blob = COSE envelope (CBOR, tag 96 COSE_Encrypt or tag 16
+ * COSE_Encrypt0) || detached ciphertext`.
  *
  * - Scheme 2 (`-65793`, chunked AES-256-GCM STREAM, 7-byte base nonce) for
  *   full, streaming and O(chunk_size) byte-range decryption.

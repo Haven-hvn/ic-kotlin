@@ -39,9 +39,10 @@ val plaintext = ciphertext.decrypt(vetKey)
 
 ## FEE (FRC-0120) decrypt example
 
-`ic-crypto-fee` aligns with haven-cli's `fee.py`. Unwrap the gate's
-`encryptedAesKey` to a 32-byte KEK with vetKD (above), then decrypt the
-FEE blob. Works for Scheme 2 (STREAM) and Scheme 1, A256KW and
+`ic-crypto-fee` is an independent Kotlin implementation of
+[FRC-0120](https://github.com/filecoin-project/FIPs/blob/master/FRCs/frc-0120.md).
+Unwrap the gate's `encryptedAesKey` to a 32-byte KEK with vetKD (above), then
+decrypt the FEE blob. Works for Scheme 2 (STREAM) and Scheme 1, A256KW and
 X25519 ECDH-ES recipients, plus O(chunk_size) byte-range decryption.
 
 ```kotlin

@@ -3,7 +3,8 @@
 [![ic-crypto-fee](https://img.shields.io/maven-central/v/io.github.haven-hvn/ic-crypto-fee)](https://central.sonatype.com/artifact/io.github.haven-hvn/ic-crypto-fee)
 
 FEE (Filecoin Encryption Envelope, FRC-0120) decryption for the JVM and
-Android. Aligned with haven-cli's `fee.py`, Haven's only ciphertext format.
+Android. An independent Kotlin implementation of
+[FRC-0120](https://github.com/filecoin-project/FIPs/blob/master/FRCs/frc-0120.md).
 Wire format: `blob = COSE envelope (CBOR, tag 96 COSE_Encrypt or tag 16
 COSE_Encrypt0) || detached ciphertext`.
 

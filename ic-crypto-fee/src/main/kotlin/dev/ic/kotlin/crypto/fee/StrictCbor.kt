@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets
 /**
  * Strict CBOR decoder for FEE (FRC-0120) envelopes.
  *
- * Mirrors the haven-cli `fee.py` strict profile: definite-length items only,
+ * Follows the FRC-0120 strict profile: definite-length items only,
  * shortest-form integer/length encodings, no floats, no duplicate map keys,
  * bounded nesting depth, collection sizes, and string allocations.
  *
