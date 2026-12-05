@@ -15,7 +15,7 @@ apiValidation {
 
 allprojects {
     group = "io.github.haven-hvn"
-    version = "0.2.0"
+    version = "0.3.0"
 }
 
 subprojects {
@@ -46,6 +46,15 @@ subprojects {
     plugins.withId("signing") {
         extensions.configure<org.gradle.plugins.signing.SigningExtension> {
             useGpgCmd()
+        }
+        // Allow local `./gradlew publishToMavenLocal` without a GPG key while keeping
+        // Maven Central releases strictly signed.
+        tasks.withType<org.gradle.plugins.signing.Sign>().configureEach {
+            val requested = gradle.startParameter.taskNames
+            val wantsMavenCentral = requested.any { it.contains("MavenCentral", ignoreCase = true) }
+            if (!wantsMavenCentral && requested.any { it.contains("MavenLocal", ignoreCase = true) }) {
+                enabled = false
+            }
         }
     }
 }

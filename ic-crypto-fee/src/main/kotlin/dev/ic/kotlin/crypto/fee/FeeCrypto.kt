@@ -180,8 +180,16 @@ internal object FeeCrypto {
 
     // ---- STREAM chunk nonce (FRC-0120 Scheme 2) ----
 
-    fun chunkNonce(baseNonce7: ByteArray, index: Int, last: Boolean): ByteArray {
+    const val MAX_STREAM_CHUNKS: Long = 0xffff_ffffL
+
+    fun chunkNonce(baseNonce7: ByteArray, index: Int, last: Boolean): ByteArray =
+        chunkNonce(baseNonce7, index.toLong() and 0xffff_ffffL, last)
+
+    fun chunkNonce(baseNonce7: ByteArray, index: Long, last: Boolean): ByteArray {
         require(baseNonce7.size == 7) { "Scheme 2 base nonce must be 7 bytes" }
+        require(index in 0L until MAX_STREAM_CHUNKS) {
+            "Scheme 2 chunk index must fit in uint32 (0..${MAX_STREAM_CHUNKS - 1}), got $index"
+        }
         val out = ByteArray(12)
         System.arraycopy(baseNonce7, 0, out, 0, 7)
         out[7] = ((index ushr 24) and 0xff).toByte()
@@ -192,19 +200,43 @@ internal object FeeCrypto {
         return out
     }
 
-    fun chunkCount(plaintextSize: Int, chunkSize: Int): Int {
-        require(plaintextSize >= 0) { "plaintext size must be non-negative" }
-        return maxOf(1, (plaintextSize + chunkSize - 1) / chunkSize)
+    fun chunkCount(plaintextSize: Int, chunkSize: Int): Int =
+        chunkCount(plaintextSize.toLong(), chunkSize).toInt()
+
+    fun chunkCount(plaintextSize: Long, chunkSize: Int): Long {
+        require(plaintextSize >= 0L) { "plaintext size must be non-negative" }
+        if (plaintextSize == 0L) return 1L
+        val cs = chunkSize.toLong()
+        val count = ((plaintextSize - 1L) / cs) + 1L
+        if (count > MAX_STREAM_CHUNKS) {
+            throw IllegalArgumentException(
+                "Scheme 2 chunk count $count exceeds FRC-0120 limit $MAX_STREAM_CHUNKS"
+            )
+        }
+        return count
     }
 
     /** Returns (chunkCount, lastChunkCiphertextLength). */
     fun layout(ciphertextLength: Int, chunkSize: Int): Pair<Int, Int> {
-        if (ciphertextLength < TAG_LEN) throw IllegalArgumentException("Ciphertext too short (minimum one 16-byte tag)")
-        val stride = chunkSize + TAG_LEN
-        val chunkCount = (ciphertextLength + stride - 1) / stride
-        val lastLen = ciphertextLength - (chunkCount - 1) * stride
+        val (count, lastLen) = layout(ciphertextLength.toLong(), chunkSize)
+        return count.toInt() to lastLen
+    }
+
+    /** Returns (chunkCount, lastChunkCiphertextLength) for a 64-bit ciphertext length. */
+    fun layout(ciphertextLength: Long, chunkSize: Int): Pair<Long, Int> {
+        if (ciphertextLength < TAG_LEN) {
+            throw IllegalArgumentException("Ciphertext too short (minimum one 16-byte tag)")
+        }
+        val stride = (chunkSize + TAG_LEN).toLong()
+        val chunkCount = ((ciphertextLength - 1L) / stride) + 1L
+        if (chunkCount > MAX_STREAM_CHUNKS) {
+            throw IllegalArgumentException(
+                "Scheme 2 chunk count $chunkCount exceeds FRC-0120 limit $MAX_STREAM_CHUNKS"
+            )
+        }
+        val lastLen = (ciphertextLength - (chunkCount - 1L) * stride).toInt()
         if (lastLen < TAG_LEN) throw IllegalArgumentException("Final chunk shorter than its authentication tag")
-        if (lastLen == TAG_LEN && chunkCount != 1) {
+        if (lastLen == TAG_LEN && chunkCount != 1L) {
             throw IllegalArgumentException("Trailing empty chunk after full chunks is not a valid encoding")
         }
         return chunkCount to lastLen

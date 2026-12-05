@@ -460,6 +460,204 @@ class FeeTest {
         assertTrue(ex.message!!.contains("exceeds plaintext size"))
     }
 
+    @Test
+    fun large64BitVirtualStreamDecryptsPast2GiBWithoutBuffering() {
+        val chunkSize = Fee.DEFAULT_CHUNK_SIZE // 260,080 B
+        val totalChunks = 12_000L // ~3.12 GB (> Int.MAX_VALUE)
+        val lastPlainLen = 12_345
+        val plaintextLength = (totalChunks - 1L) * chunkSize.toLong() + lastPlainLen
+        assertTrue(plaintextLength > Int.MAX_VALUE.toLong())
+
+        val cek = ByteArray(32) { (it + 11).toByte() }
+        val kek = ByteArray(32) { (it + 55).toByte() }
+        val baseNonce = ByteArray(7) { (it + 3).toByte() }
+        val prot = CborEncoder.encode(
+            CborValue.CborMap(
+                linkedMapOf(
+                    CborValue.CborUnsigned(1) to CborValue.CborNegative(Fee.ALG_STREAM),
+                    CborValue.CborUnsigned(16) to CborValue.CborTextString(Fee.TYP_FEE),
+                    CborValue.CborUnsigned(5) to CborValue.CborByteString(baseNonce),
+                    CborValue.CborNegative(-1) to CborValue.CborUnsigned(chunkSize.toLong()),
+                    CborValue.CborNegative(-65789) to CborValue.CborUnsigned(plaintextLength),
+                )
+            )
+        )
+        val aad = FeeCrypto.buildAad("Encrypt", prot)
+        val wrapped = FeeCrypto.aesKeyWrap(kek, cek)
+        val recip = CborValue.CborArray(
+            listOf(
+                CborValue.CborByteString(ByteArray(0)),
+                CborValue.CborMap(
+                    linkedMapOf(
+                        CborValue.CborUnsigned(1) to CborValue.CborNegative(Fee.ALG_A256KW),
+                        CborValue.CborUnsigned(4) to CborValue.CborByteString("big-kid".toByteArray()),
+                    )
+                ),
+                CborValue.CborByteString(wrapped),
+            )
+        )
+        val envelopeBytes = CborEncoder.encode(
+            CborValue.CborTag(
+                96,
+                CborValue.CborArray(
+                    listOf(
+                        CborValue.CborByteString(prot),
+                        CborValue.CborMap(emptyMap()),
+                        CborValue.CborNull,
+                        CborValue.CborArray(listOf(recip)),
+                    )
+                ),
+            )
+        )
+        val stride = (chunkSize + FeeCrypto.TAG_LEN).toLong()
+        val totalBlobBytes = envelopeBytes.size.toLong() +
+            (totalChunks - 1L) * stride +
+            (lastPlainLen + FeeCrypto.TAG_LEN)
+
+        fun expectedPlainByte(pos: Long): Byte = ((pos * 131L + 17L) and 0xffL).toByte()
+
+        fun synthesizeChunkPlain(index: Long): ByteArray {
+            val len = if (index == totalChunks - 1L) lastPlainLen else chunkSize
+            val basePos = index * chunkSize.toLong()
+            return ByteArray(len) { i -> expectedPlainByte(basePos + i) }
+        }
+
+        val chunkCache = HashMap<Long, ByteArray>()
+        fun synthesizeChunkCt(index: Long): ByteArray = chunkCache.getOrPut(index) {
+            val isLast = index == totalChunks - 1L
+            val nonce = FeeCrypto.chunkNonce(baseNonce, index, isLast)
+            FeeCrypto.aesGcmEncrypt(cek, nonce, synthesizeChunkPlain(index), aad)
+        }
+
+        var readCalls = 0
+        val virtualSource = object : FeeRangeSource {
+            override fun size(): Int = error("32-bit size() must not be called on >2 GiB source")
+            override fun sizeLong(): Long = totalBlobBytes
+
+            override fun readAt(offset: Int, length: Int): ByteArray =
+                error("32-bit readAt(Int, Int) must not be called on >2 GiB source")
+
+            override fun readAt(offset: Long, length: Int): ByteArray {
+                readCalls++
+                if (offset < 0L || length < 0 || offset + length > totalBlobBytes) {
+                    error("Out of bounds readAt($offset, $length) of $totalBlobBytes")
+                }
+                val out = ByteArray(length)
+                var pos = 0
+                while (pos < length) {
+                    val cur = offset + pos
+                    if (cur < envelopeBytes.size) {
+                        val take = minOf(length - pos, envelopeBytes.size - cur.toInt())
+                        System.arraycopy(envelopeBytes, cur.toInt(), out, pos, take)
+                        pos += take
+                    } else {
+                        val ctPos = cur - envelopeBytes.size
+                        val chunkIdx = ctPos / stride
+                        val within = (ctPos - chunkIdx * stride).toInt()
+                        val ct = synthesizeChunkCt(chunkIdx)
+                        val take = minOf(length - pos, ct.size - within)
+                        System.arraycopy(ct, within, out, pos, take)
+                        pos += take
+                    }
+                }
+                return out
+            }
+        }
+
+        val env = Fee.readEnvelope(virtualSource)
+        assertEquals(plaintextLength, env.plaintextLengthLong)
+        assertEquals(null, env.plaintextLength) // > Int.MAX_VALUE safely returns null on 32-bit view
+        assertEquals(1, readCalls, "Small envelope should be parsed in single 4 KiB probe")
+
+        // Pre-unwrapped CEK range read across a chunk boundary past 2.5 GiB:
+        val highOffset = 9_500L * chunkSize.toLong() + (chunkSize - 64)
+        assertTrue(highOffset > Int.MAX_VALUE.toLong())
+        val unwrapped = env.unwrapCek(kek)
+        readCalls = 0
+        val boundarySlice = Fee.decryptRangeWithCek(virtualSource, env, highOffset, 200, unwrapped)
+        assertEquals(2, readCalls, "Pre-parsed decryptRangeWithCek should read only the 2 overlapping chunks")
+        assertContentEquals(
+            ByteArray(200) { i -> expectedPlainByte(highOffset + i) },
+            boundarySlice,
+        )
+
+        // Tail read on the final chunk (~3.12 GiB) via KEK:
+        val tailOffset = plaintextLength - 500L
+        val tailSlice = Fee.decryptRangeWithKek(virtualSource, tailOffset, 500, kek)
+        assertContentEquals(
+            ByteArray(500) { i -> expectedPlainByte(tailOffset + i) },
+            tailSlice,
+        )
+    }
+
+    @Test
+    fun readEnvelopeDoublesBeyond4KiBAndRejectsExcessiveChunkCount() {
+        val baseNonce = randomBytes(7)
+        val largeMeta = "x".repeat(6000) // > 4096 bytes so readEnvelope must double to 8192
+        val protLarge = CborEncoder.encode(
+            CborValue.CborMap(
+                linkedMapOf(
+                    CborValue.CborUnsigned(1) to CborValue.CborNegative(Fee.ALG_STREAM),
+                    CborValue.CborUnsigned(16) to CborValue.CborTextString(Fee.TYP_FEE),
+                    CborValue.CborUnsigned(5) to CborValue.CborByteString(baseNonce),
+                    CborValue.CborNegative(-1) to CborValue.CborUnsigned(4096),
+                    CborValue.CborNegative(-65792) to CborValue.CborMap(
+                        linkedMapOf(CborValue.CborTextString("pad") to CborValue.CborTextString(largeMeta))
+                    ),
+                )
+            )
+        )
+        val cek = randomBytes(32)
+        val ct = FeeCrypto.aesGcmEncrypt(
+            cek,
+            FeeCrypto.chunkNonce(baseNonce, 0L, true),
+            "hello".toByteArray(),
+            FeeCrypto.buildAad("Encrypt0", protLarge),
+        )
+        val envLarge = CborEncoder.encode(
+            CborValue.CborTag(
+                16,
+                CborValue.CborArray(
+                    listOf(
+                        CborValue.CborByteString(protLarge),
+                        CborValue.CborMap(emptyMap()),
+                        CborValue.CborNull,
+                    )
+                ),
+            )
+        )
+        val parsed = Fee.readEnvelope(BytesFeeRangeSource(envLarge + ct))
+        assertEquals(4096, parsed.chunkSize)
+
+        // FRC-0120: chunk_count > 2^32 - 1 must be rejected.
+        val tooManyChunksPlaintext = 4096L * 0x1_0000_0000L
+        val protTooMany = CborEncoder.encode(
+            CborValue.CborMap(
+                linkedMapOf(
+                    CborValue.CborUnsigned(1) to CborValue.CborNegative(Fee.ALG_STREAM),
+                    CborValue.CborUnsigned(16) to CborValue.CborTextString(Fee.TYP_FEE),
+                    CborValue.CborUnsigned(5) to CborValue.CborByteString(baseNonce),
+                    CborValue.CborNegative(-1) to CborValue.CborUnsigned(4096),
+                    CborValue.CborNegative(-65789) to CborValue.CborUnsigned(tooManyChunksPlaintext),
+                )
+            )
+        )
+        val envTooMany = CborEncoder.encode(
+            CborValue.CborTag(
+                16,
+                CborValue.CborArray(
+                    listOf(
+                        CborValue.CborByteString(protTooMany),
+                        CborValue.CborMap(emptyMap()),
+                        CborValue.CborNull,
+                    )
+                ),
+            )
+        )
+        val ex = assertFailsWith<IllegalArgumentException> { Fee.parseEnvelope(envTooMany) }
+        assertTrue(ex.message!!.contains("chunk count"))
+    }
+
     private fun ByteArray.repeat(n: Int): ByteArray = ByteArray(size * n).also { out ->
         for (i in 0 until n) System.arraycopy(this, 0, out, i * size, size)
     }
