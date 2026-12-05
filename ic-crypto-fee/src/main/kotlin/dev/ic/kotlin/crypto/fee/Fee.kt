@@ -147,7 +147,7 @@ public object Fee {
         validateKidForm(unprotected, "Unprotected")
         val iv = (protected[labelKey(LBL_IV)] as? CborValue.CborByteString)?.bytes
         val chunkSize: Int
-        val plaintextLength: Int?
+        val plaintextLengthLong: Long?
         if (alg == ALG_STREAM) {
             if (iv == null || iv.size != 7) {
                 throw IllegalArgumentException("Scheme 2 requires a 7-byte base nonce in protected iv")
@@ -156,12 +156,19 @@ public object Fee {
                 throw IllegalArgumentException("Scheme 2 requires chunk_size in protected header")
             }
             chunkSize = validateChunkSize(intLabel(protected, LBL_CHUNK_SIZE) ?: -2)
-            plaintextLength = intLabelOrNull(protected, LBL_PLAINTEXT_LENGTH)
-            if (protected.containsKey(labelKey(LBL_PLAINTEXT_LENGTH)) && plaintextLength == null) {
+            plaintextLengthLong = intLabel(protected, LBL_PLAINTEXT_LENGTH)
+            if (protected.containsKey(labelKey(LBL_PLAINTEXT_LENGTH)) && plaintextLengthLong == null) {
                 throw IllegalArgumentException("Invalid plaintext_length in protected header")
             }
-            if (plaintextLength != null && plaintextLength < 0) {
-                throw IllegalArgumentException("Invalid plaintext_length in protected header")
+            if (plaintextLengthLong != null) {
+                if (plaintextLengthLong < 0L) {
+                    throw IllegalArgumentException("Invalid plaintext_length in protected header")
+                }
+                val chunkCount = FeeCrypto.chunkCount(plaintextLengthLong, chunkSize)
+                val tagOverhead = FeeCrypto.TAG_LEN.toLong() * chunkCount
+                if (Long.MAX_VALUE - plaintextLengthLong < tagOverhead + envelopeLength) {
+                    throw IllegalArgumentException("Invalid plaintext_length in protected header: overflows 64-bit blob size")
+                }
             }
         } else {
             if (iv == null || iv.size != 12) {
@@ -174,7 +181,7 @@ public object Fee {
                 throw IllegalArgumentException("Scheme 1 (alg 3) forbids plaintext_length (-65789) in protected header")
             }
             chunkSize = DEFAULT_CHUNK_SIZE
-            plaintextLength = null
+            plaintextLengthLong = null
         }
         validateAppMetadata(protected)
         val (recipients, ecdhRecipients) = parseRecipients(recipientsRaw)
@@ -185,7 +192,7 @@ public object Fee {
             envelopeLength = envelopeLength,
             chunkSize = chunkSize,
             baseNonce = iv.copyOf(),
-            plaintextLength = plaintextLength,
+            plaintextLengthLong = plaintextLengthLong,
             aad = FeeCrypto.buildAad(context, protectedB),
             recipients = recipients,
             alg = alg,
@@ -246,18 +253,62 @@ public object Fee {
         }
     }
 
+    /**
+     * Reads and validates the FEE envelope at offset 0 of [source] using FRC-0120's
+     * incremental prefix growth (starting at 4 KiB and doubling on truncation up to 1 MiB).
+     */
+    public fun readEnvelope(source: FeeRangeSource): FeeEnvelope {
+        val size = source.sizeLong()
+        if (size <= 0L) throw IllegalArgumentException("Empty input: not a FEE envelope")
+        var want = minOf(4096L, size).toInt()
+        while (true) {
+            val prefix = source.readAt(0L, want)
+            try {
+                return parseEnvelope(prefix)
+            } catch (e: IllegalArgumentException) {
+                if (want.toLong() >= size || want >= MAX_ENVELOPE_BYTES) throw e
+                if (!isTruncationError(e)) throw e
+                want = minOf((want * 2).toLong(), size, MAX_ENVELOPE_BYTES.toLong()).toInt()
+            }
+        }
+    }
+
     /** Range-decrypts `[offset, offset+length)` with a known CEK (O(chunk_size) for Scheme 2). */
-    public fun decryptRangeWithCek(source: FeeRangeSource, offset: Int, length: Int, cek: ByteArray): ByteArray {
+    public fun decryptRangeWithCek(source: FeeRangeSource, offset: Int, length: Int, cek: ByteArray): ByteArray =
+        decryptRangeWithCek(source, offset.toLong(), length, cek)
+
+    /** 64-bit range decryption of `[offset, offset+length)` with a known CEK (O(chunk_size) for Scheme 2). */
+    public fun decryptRangeWithCek(source: FeeRangeSource, offset: Long, length: Int, cek: ByteArray): ByteArray {
         validateCek(cek)
-        require(offset >= 0 && length > 0) { "Range must be non-empty with offset >= 0" }
+        require(offset >= 0L && length > 0) { "Range must be non-empty with offset >= 0" }
         val env = readEnvelope(source)
         return decryptRangeWithEnv(source, env, offset, length, cek)
     }
 
+    /**
+     * 64-bit range decryption using a pre-parsed [env] and pre-unwrapped 32-byte [cek],
+     * avoiding envelope re-reads and A256KW re-unwrapping on every chunk read.
+     */
+    public fun decryptRangeWithCek(
+        source: FeeRangeSource,
+        env: FeeEnvelope,
+        offset: Long,
+        length: Int,
+        cek: ByteArray,
+    ): ByteArray {
+        validateCek(cek)
+        require(offset >= 0L && length > 0) { "Range must be non-empty with offset >= 0" }
+        return decryptRangeWithEnv(source, env, offset, length, cek)
+    }
+
     /** Range-decrypts with an already-unwrapped KEK; unwraps the CEK first. */
-    public fun decryptRangeWithKek(source: FeeRangeSource, offset: Int, length: Int, kek: ByteArray, kid: ByteArray? = null): ByteArray {
+    public fun decryptRangeWithKek(source: FeeRangeSource, offset: Int, length: Int, kek: ByteArray, kid: ByteArray? = null): ByteArray =
+        decryptRangeWithKek(source, offset.toLong(), length, kek, kid)
+
+    /** 64-bit range decryption with an already-unwrapped KEK; unwraps the CEK first. */
+    public fun decryptRangeWithKek(source: FeeRangeSource, offset: Long, length: Int, kek: ByteArray, kid: ByteArray? = null): ByteArray {
         require(kek.size == 32) { "KEK must be 32 bytes" }
-        require(offset >= 0 && length > 0) { "Range must be non-empty with offset >= 0" }
+        require(offset >= 0L && length > 0) { "Range must be non-empty with offset >= 0" }
         val env = readEnvelope(source)
         val cek = env.unwrapCek(kek, kid)
         try {
@@ -466,7 +517,10 @@ public object Fee {
         }
     }
 
-    internal fun checkPlaintextLength(env: FeeEnvelope, ciphertextLength: Int): Int {
+    internal fun checkPlaintextLength(env: FeeEnvelope, ciphertextLength: Int): Int =
+        checkPlaintextLengthLong(env, ciphertextLength.toLong()).toInt()
+
+    internal fun checkPlaintextLengthLong(env: FeeEnvelope, ciphertextLength: Long): Long {
         if (env.alg == ALG_A256GCM) {
             if (ciphertextLength < FeeCrypto.TAG_LEN) {
                 throw IllegalArgumentException("Ciphertext too short (minimum one 16-byte tag)")
@@ -474,11 +528,11 @@ public object Fee {
             return ciphertextLength - FeeCrypto.TAG_LEN
         }
         val (chunkCount, _lastLen) = FeeCrypto.layout(ciphertextLength, env.chunkSize)
-        val plaintextSize = ciphertextLength - FeeCrypto.TAG_LEN * chunkCount
-        val declared = env.plaintextLength
+        val plaintextSize = ciphertextLength - FeeCrypto.TAG_LEN.toLong() * chunkCount
+        val declared = env.plaintextLengthLong
         if (declared != null) {
             val expectedChunks = FeeCrypto.chunkCount(declared, env.chunkSize)
-            val expectedCt = declared + FeeCrypto.TAG_LEN * expectedChunks
+            val expectedCt = declared + FeeCrypto.TAG_LEN.toLong() * expectedChunks
             if (expectedCt != ciphertextLength || plaintextSize != declared) {
                 throw IllegalArgumentException("Ciphertext length does not match protected plaintext_length")
             }
@@ -486,7 +540,7 @@ public object Fee {
         return plaintextSize
     }
 
-    private fun decryptChunk(env: FeeEnvelope, index: Int, last: Boolean, chunkCt: ByteArray, cek: ByteArray): ByteArray {
+    private fun decryptChunk(env: FeeEnvelope, index: Long, last: Boolean, chunkCt: ByteArray, cek: ByteArray): ByteArray {
         val nonce = FeeCrypto.chunkNonce(env.baseNonce, index, last)
         return try {
             FeeCrypto.aesGcmDecrypt(cek, nonce, chunkCt, env.aad)
@@ -519,7 +573,7 @@ public object Fee {
             val isLast = i == chunkCount - 1
             val len = if (isLast) lastLen else stride
             val ct = ciphertext.copyOfRange(i * stride, i * stride + len)
-            out.write(decryptChunk(env, i, isLast, ct, cek))
+            out.write(decryptChunk(env, i.toLong(), isLast, ct, cek))
         }
         return out.toByteArray()
     }
@@ -527,56 +581,45 @@ public object Fee {
     private fun decryptRangeWithEnv(
         source: FeeRangeSource,
         env: FeeEnvelope,
-        offset: Int,
+        offset: Long,
         length: Int,
         cek: ByteArray,
     ): ByteArray {
         validateCek(cek)
-        val blobLength = source.size()
-        val ciphertextLength = blobLength - env.envelopeLength
-        val plaintextSize = checkPlaintextLength(env, ciphertextLength)
-        if (offset < 0 || length <= 0) throw IllegalArgumentException("Range must be non-empty with offset >= 0")
-        if (offset + length > plaintextSize) {
+        val blobLength = source.sizeLong()
+        val ciphertextLength = blobLength - env.envelopeLength.toLong()
+        val plaintextSize = checkPlaintextLengthLong(env, ciphertextLength)
+        if (offset < 0L || length <= 0) throw IllegalArgumentException("Range must be non-empty with offset >= 0")
+        if (length.toLong() > plaintextSize - offset) {
             throw IllegalArgumentException(
                 "Range [$offset, ${offset + length}) exceeds plaintext size $plaintextSize"
             )
         }
         if (env.alg == ALG_A256GCM) {
+            if (ciphertextLength > Int.MAX_VALUE || offset + length > Int.MAX_VALUE) {
+                throw IllegalStateException("Scheme 1 payload exceeds 2 GiB in-memory buffer limit")
+            }
             // Scheme 1 is not seekable; verify the full AEAD tag before releasing the slice.
-            val fullCt = source.readAt(env.envelopeLength, ciphertextLength)
+            val fullCt = source.readAt(env.envelopeLength.toLong(), ciphertextLength.toInt())
             val fullPt = decryptScheme1Body(env, fullCt, cek)
-            return fullPt.copyOfRange(offset, offset + length)
+            val offInt = offset.toInt()
+            return fullPt.copyOfRange(offInt, offInt + length)
         }
         val (chunkCount, lastLen) = FeeCrypto.layout(ciphertextLength, env.chunkSize)
-        val stride = env.chunkSize + FeeCrypto.TAG_LEN
-        val first = offset / env.chunkSize
-        val last = (offset + length - 1) / env.chunkSize
+        val chunkSizeLong = env.chunkSize.toLong()
+        val stride = chunkSizeLong + FeeCrypto.TAG_LEN
+        val first = offset / chunkSizeLong
+        val last = (offset + length.toLong() - 1L) / chunkSizeLong
         val out = java.io.ByteArrayOutputStream()
         for (i in first..last) {
-            val isLast = i == chunkCount - 1
-            val ctLen = if (isLast) lastLen else stride
-            val chunkCt = source.readAt(env.envelopeLength + i * stride, ctLen)
+            val isLast = i == chunkCount - 1L
+            val ctLen = if (isLast) lastLen else stride.toInt()
+            val chunkCt = source.readAt(env.envelopeLength.toLong() + i * stride, ctLen)
             out.write(decryptChunk(env, i, isLast, chunkCt, cek))
         }
         val window = out.toByteArray()
-        val start = offset - first * env.chunkSize
+        val start = (offset - first * chunkSizeLong).toInt()
         return window.copyOfRange(start, start + length)
-    }
-
-    private fun readEnvelope(source: FeeRangeSource): FeeEnvelope {
-        val size = source.size()
-        if (size <= 0) throw IllegalArgumentException("Empty input: not a FEE envelope")
-        var want = minOf(4096, size)
-        while (true) {
-            val prefix = source.readAt(0, want)
-            try {
-                return parseEnvelope(prefix)
-            } catch (e: IllegalArgumentException) {
-                if (want >= size || want >= MAX_ENVELOPE_BYTES) throw e
-                if (!isTruncationError(e)) throw e
-                want = minOf(want * 2, size, MAX_ENVELOPE_BYTES)
-            }
-        }
     }
 
     private fun isTruncationError(e: IllegalArgumentException): Boolean {
@@ -636,7 +679,7 @@ public class FeeEnvelope(
     public val envelopeLength: Int,
     public val chunkSize: Int,
     public val baseNonce: ByteArray,
-    public val plaintextLength: Int?,
+    public val plaintextLengthLong: Long?,
     public val aad: ByteArray,
     public val recipients: List<A256KwRecipient>,
     public val alg: Long,
@@ -645,6 +688,39 @@ public class FeeEnvelope(
     public val appMetadata: Map<String, CborValue>?,
     public val ecdhRecipients: List<EcdhRecipient>,
 ) {
+    /**
+     * 32-bit view of [plaintextLengthLong] for payloads `<= Int.MAX_VALUE` (returns `null` when
+     * absent or when the declared plaintext length exceeds `2 GiB - 1`). Prefer
+     * [plaintextLengthLong] for large media.
+     */
+    public val plaintextLength: Int?
+        get() = plaintextLengthLong?.takeIf { it <= Int.MAX_VALUE }?.toInt()
+
+    public constructor(
+        envelopeLength: Int,
+        chunkSize: Int,
+        baseNonce: ByteArray,
+        plaintextLength: Int?,
+        aad: ByteArray,
+        recipients: List<A256KwRecipient>,
+        alg: Long,
+        tag: Long,
+        contentType: CborValue?,
+        appMetadata: Map<String, CborValue>?,
+        ecdhRecipients: List<EcdhRecipient>,
+    ) : this(
+        envelopeLength = envelopeLength,
+        chunkSize = chunkSize,
+        baseNonce = baseNonce,
+        plaintextLengthLong = plaintextLength?.toLong(),
+        aad = aad,
+        recipients = recipients,
+        alg = alg,
+        tag = tag,
+        contentType = contentType,
+        appMetadata = appMetadata,
+        ecdhRecipients = ecdhRecipients,
+    )
     /**
      * Unwraps the 32-byte CEK with an A256KW KEK.
      *
@@ -715,7 +791,7 @@ public class FeeEnvelope(
     override fun equals(other: Any?): Boolean =
         this === other || (other is FeeEnvelope &&
             envelopeLength == other.envelopeLength && chunkSize == other.chunkSize &&
-            baseNonce.contentEquals(other.baseNonce) && plaintextLength == other.plaintextLength &&
+            baseNonce.contentEquals(other.baseNonce) && plaintextLengthLong == other.plaintextLengthLong &&
             aad.contentEquals(other.aad) && recipients == other.recipients &&
             alg == other.alg && tag == other.tag &&
             contentType == other.contentType && appMetadata == other.appMetadata &&
@@ -725,7 +801,7 @@ public class FeeEnvelope(
         var h = envelopeLength
         h = h * 31 + chunkSize
         h = h * 31 + baseNonce.contentHashCode()
-        h = h * 31 + (plaintextLength ?: 0)
+        h = h * 31 + (plaintextLengthLong?.hashCode() ?: 0)
         h = h * 31 + aad.contentHashCode()
         h = h * 31 + recipients.hashCode()
         h = h * 31 + alg.hashCode()
@@ -744,6 +820,17 @@ public class FeeEnvelope(
 public interface FeeRangeSource {
     public fun size(): Int
     public fun readAt(offset: Int, length: Int): ByteArray
+
+    /** 64-bit byte size of the FEE blob; defaults to [size] for sources `<= 2 GiB - 1`. */
+    public fun sizeLong(): Long = size().toLong()
+
+    /** 64-bit range read; defaults to [readAt] for offsets `<= 2 GiB - 1`. */
+    public fun readAt(offset: Long, length: Int): ByteArray {
+        if (offset < 0L || offset > Int.MAX_VALUE) {
+            throw IllegalStateException("Offset $offset exceeds 32-bit FeeRangeSource implementation")
+        }
+        return readAt(offset.toInt(), length)
+    }
 }
 
 /** In-memory [FeeRangeSource] over a whole blob. */
@@ -751,30 +838,38 @@ public class BytesFeeRangeSource(
     private val data: ByteArray,
 ) : FeeRangeSource {
     override fun size(): Int = data.size
+    override fun sizeLong(): Long = data.size.toLong()
 
-    override fun readAt(offset: Int, length: Int): ByteArray {
-        if (offset < 0 || length < 0 || offset + length > data.size) {
+    override fun readAt(offset: Int, length: Int): ByteArray = readAt(offset.toLong(), length)
+
+    override fun readAt(offset: Long, length: Int): ByteArray {
+        if (offset < 0L || length < 0 || offset + length.toLong() > data.size.toLong()) {
             throw IllegalStateException("Short read at $offset: wanted $length")
         }
-        return data.copyOfRange(offset, offset + length)
+        val start = offset.toInt()
+        return data.copyOfRange(start, start + length)
     }
 }
 
-/** File-backed [FeeRangeSource]; each read opens, seeks, and reads. */
+/** File-backed [FeeRangeSource]; each read opens, seeks, and reads (supports files > 2 GiB). */
 public class FileFeeRangeSource(
     private val path: File,
 ) : FeeRangeSource {
     private val fileLength: Long = path.length()
 
     override fun size(): Int {
-        if (fileLength > Int.MAX_VALUE) throw IllegalStateException("FEE file exceeds 2 GiB range-decryption budget")
+        if (fileLength > Int.MAX_VALUE) throw IllegalStateException("FEE file exceeds 2 GiB Int.size() budget; use sizeLong()")
         return fileLength.toInt()
     }
 
-    override fun readAt(offset: Int, length: Int): ByteArray {
-        if (offset < 0 || length < 0) throw IllegalStateException("Negative read bounds")
+    override fun sizeLong(): Long = fileLength
+
+    override fun readAt(offset: Int, length: Int): ByteArray = readAt(offset.toLong(), length)
+
+    override fun readAt(offset: Long, length: Int): ByteArray {
+        if (offset < 0L || length < 0) throw IllegalStateException("Negative read bounds")
         RandomAccessFile(path, "r").use { raf ->
-            raf.seek(offset.toLong())
+            raf.seek(offset)
             val out = ByteArray(length)
             raf.readFully(out)
             return out
